@@ -1,16 +1,11 @@
-//! Turning what was typed into an address: a URL, a local file, or a search.
-
 use std::path::Path;
 
 use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 
-/// Schemes that are complete without `//`.
 const BARE_SCHEMES: &[&str] = &["about:", "file:", "data:", "view-source:"];
 
-/// Resolve `target` to something loadable; `search` is the engine's URL with
-/// `%s` where the query goes.
 pub fn resolve(target: &str, search: &str) -> String {
     let t = target.trim();
     if t.is_empty() {
@@ -28,8 +23,6 @@ pub fn resolve(target: &str, search: &str) -> String {
     search.replace("%s", &glib::Uri::escape_string(t, None, true))
 }
 
-/// An argument from the shell: also accepts a path relative to `cwd`, which
-/// is the caller's directory and not necessarily ours.
 pub fn from_argument(argument: &str, cwd: Option<&Path>) -> String {
     if !has_scheme(argument) {
         if let Some(path) = cwd.map(|cwd| cwd.join(argument)).filter(|p| p.exists()) {
@@ -43,7 +36,6 @@ fn has_scheme(t: &str) -> bool {
     if BARE_SCHEMES.iter().any(|s| t.starts_with(s)) {
         return true;
     }
-    // `why does http://x fail` is a search, so the scheme has to come first.
     t.split_once("://").is_some_and(|(scheme, _)| {
         scheme.starts_with(|c: char| c.is_ascii_alphabetic())
             && scheme
@@ -52,7 +44,6 @@ fn has_scheme(t: &str) -> bool {
     })
 }
 
-/// `/etc/hosts` or `~/notes.html`, if there is such a file.
 fn existing_file(t: &str) -> Option<String> {
     let path = match t.strip_prefix("~/") {
         Some(rest) => glib::home_dir().join(rest),
@@ -63,15 +54,13 @@ fn existing_file(t: &str) -> Option<String> {
         .then(|| gio::File::for_path(path).uri().to_string())
 }
 
-/// The scheme a bare host should get, or `None` if this is not a host at all.
-/// Local servers rarely speak TLS, so those get plain http.
 fn implied_scheme(t: &str) -> Option<&'static str> {
     if t.contains(char::is_whitespace) {
         return None;
     }
     let authority = t.split(['/', '?', '#']).next().unwrap_or(t);
     if authority.starts_with('[') && authority.contains("]") {
-        return Some("http"); // an IPv6 literal
+        return Some("http");
     }
     let (host, port) = match authority.rsplit_once(':') {
         Some((host, port)) => (host, Some(port)),
@@ -84,12 +73,10 @@ fn implied_scheme(t: &str) -> Option<&'static str> {
     if host == "localhost" || host.ends_with(".localhost") || host.parse::<std::net::Ipv4Addr>().is_ok() {
         return Some("http");
     }
-    // `nas:8080` — a name on the local network.
     if port.is_some() && !host.contains('.') {
         return Some("http");
     }
     let (rest, tld) = host.rsplit_once('.')?;
-    // `3.14` and `wait...` are not hosts.
     let plausible = tld.len() >= 2
         && !tld.starts_with(|c: char| c.is_ascii_digit())
         && rest.split('.').all(|label| !label.is_empty());

@@ -1,11 +1,3 @@
-//! Ad blocking.
-//!
-//! Filter lists are fetched, converted to WebKit's content-blocker JSON and
-//! compiled once by `UserContentFilterStore`; the compiled blob is cached, so
-//! startup only has to load it. Element-hiding rules can't go through the
-//! content blocker, so they become a user stylesheet (generic rules) plus a
-//! small per-domain injection on page load.
-
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -17,7 +9,6 @@ use webkit::prelude::*;
 use crate::browser::Browser;
 use crate::config;
 
-/// The lists we fetch for `:adblock update`.
 const LISTS: &[(&str, &str)] = &[
     ("easylist", "https://easylist.to/easylist/easylist.txt"),
     (
@@ -30,20 +21,15 @@ const LISTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Identifier the compiled list is stored under.
 const FILTER_ID: &str = "ads";
 
-/// WebKit rejects lists far beyond this, and compile time grows with it.
 const MAX_RULES: usize = 100_000;
 
 pub struct Adblock {
     store: webkit::UserContentFilterStore,
     filter: RefCell<Option<webkit::UserContentFilter>>,
-    /// Element-hiding selectors that apply everywhere.
     generic_css: RefCell<String>,
-    /// Element-hiding selectors keyed by the domain they belong to.
     domain_css: RefCell<HashMap<String, String>>,
-    /// Hosts the user has switched blocking off for.
     allowlist: RefCell<BTreeSet<String>>,
     busy: Cell<bool>,
 }
@@ -69,8 +55,6 @@ impl Default for Adblock {
     }
 }
 
-/// Load whatever was cached by a previous run. Nothing is fetched here — a
-/// cold start should not wait on the network.
 pub fn init(browser: &Rc<Browser>) {
     let (generic, domains) = read_cosmetic_cache();
     *browser.adblock.generic_css.borrow_mut() = generic;
@@ -84,13 +68,11 @@ pub fn init(browser: &Rc<Browser>) {
                 b.content.add_filter(&filter);
                 *b.adblock.filter.borrow_mut() = Some(filter);
             }
-            // No cache yet: the user runs `:adblock update` once.
             Err(_) => b.echo_notice("adblock: no filters compiled yet — run :adblock update"),
         }
     });
 }
 
-/// `:adblock [update|on|off|toggle|status]`.
 pub fn command(browser: &Rc<Browser>, args: &str) -> Result<(), String> {
     match args.trim() {
         "update" => {
@@ -123,9 +105,6 @@ pub fn command(browser: &Rc<Browser>, args: &str) -> Result<(), String> {
     }
 }
 
-/// Per-site toggle. WebKit's `ignore-previous-rules` only works inside the
-/// list that defines it, so switching a site off means recompiling — cheap,
-/// because the raw lists are cached on disk.
 fn set_site(browser: &Rc<Browser>, blocked: bool) -> Result<(), String> {
     let host = current_host(browser).ok_or("adblock: no site")?;
     {
@@ -158,7 +137,6 @@ pub fn host_of(uri: &str) -> Option<String> {
         .map(|h| h.trim_start_matches("www.").to_string())
 }
 
-/// Fetch (or reuse) the raw lists, convert them and compile.
 fn update(browser: &Rc<Browser>, fetch: bool) {
     if browser.adblock.busy.get() {
         browser.echo("adblock: already working");
@@ -180,7 +158,6 @@ fn update(browser: &Rc<Browser>, fetch: bool) {
                     }
                     Err(error) => {
                         b.echo_error(&format!("adblock: {name}: {error}"));
-                        // A stale copy still beats no copy.
                         if let Ok(text) = std::fs::read_to_string(&path) {
                             sources.push(text);
                         }
@@ -207,12 +184,10 @@ fn update(browser: &Rc<Browser>, fetch: bool) {
         generic.sort_unstable();
         generic.dedup();
         let generic = cosmetic_css(&generic);
-        // The lists overlap heavily; dedup before the cap so we keep breadth.
         let mut seen = std::collections::HashSet::new();
         rules.retain(|rule| seen.insert(rule.clone()));
         rules.truncate(MAX_RULES);
 
-        // One last rule turns everything off on allowlisted hosts.
         let allowlist: Vec<String> = b
             .adblock
             .allowlist
@@ -265,11 +240,7 @@ async fn download(url: &str) -> Result<String, glib::Error> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-// ---- cosmetic rules ---------------------------------------------------------
 
-/// Generic element-hiding goes in one stylesheet, with allowlisted hosts in
-/// the block list so the toggle covers cosmetics too. Installation is driven
-/// by the browser, which owns the one path that rebuilds injected content.
 pub fn install_stylesheet(browser: &Rc<Browser>) {
     let css = browser.adblock.generic_css.borrow();
     if css.is_empty() {
@@ -298,7 +269,6 @@ pub fn install_stylesheet(browser: &Rc<Browser>) {
     browser.content.add_style_sheet(&sheet);
 }
 
-/// Domain-specific hiding rules, injected when the page commits.
 pub fn on_load(browser: &Rc<Browser>, view: &webkit::WebView, uri: &str) {
     let Some(host) = host_of(uri) else {
         return;
@@ -307,7 +277,6 @@ pub fn on_load(browser: &Rc<Browser>, view: &webkit::WebView, uri: &str) {
         return;
     }
     let map = browser.adblock.domain_css.borrow();
-    // `ads.example.com` should also get `example.com`'s rules.
     let mut css = String::new();
     let mut suffix = host.as_str();
     loop {
@@ -330,9 +299,7 @@ pub fn on_load(browser: &Rc<Browser>, view: &webkit::WebView, uri: &str) {
     view.evaluate_javascript(&script, None, None, gtk::gio::Cancellable::NONE, |_| {});
 }
 
-// ---- filter list conversion -------------------------------------------------
 
-/// Turn one filter list into content-blocker rules and element-hiding CSS.
 fn convert(
     text: &str,
     rules: &mut Vec<String>,
@@ -353,7 +320,6 @@ fn convert(
                 Some(hosts) => {
                     for host in hosts.split(',') {
                         let host = host.trim().trim_start_matches("www.");
-                        // `~domain` exceptions aren't expressible here.
                         if host.is_empty() || host.starts_with('~') {
                             continue;
                         }
@@ -371,8 +337,6 @@ fn convert(
     }
 }
 
-/// CSS drops a whole rule if any selector in it fails to parse, and filter
-/// lists always contain a few WebKit won't take — so hide in small groups.
 const SELECTORS_PER_RULE: usize = 50;
 
 fn cosmetic_css(selectors: &[String]) -> String {
@@ -384,10 +348,7 @@ fn cosmetic_css(selectors: &[String]) -> String {
     out
 }
 
-/// `##sel` → generic, `a.com,b.com##sel` → scoped. Returns `None` for
-/// anything that isn't an element-hiding rule we can express in CSS.
 fn split_cosmetic(line: &str) -> Option<(Option<&str>, &str)> {
-    // Unsupported variants: exceptions (#@#), procedural (#?#), styles (#$#).
     for marker in ["#@#", "#?#", "#$#", "#%#"] {
         if line.contains(marker) {
             return Some((None, ""));
@@ -405,14 +366,11 @@ fn split_cosmetic(line: &str) -> Option<(Option<&str>, &str)> {
     }
 }
 
-/// Convert one network rule. Anything we can't express exactly is dropped —
-/// a wrong rule is worse than a missing one.
 fn network_rule(line: &str) -> Option<String> {
     let (body, exception) = match line.strip_prefix("@@") {
         Some(rest) => (rest, true),
         None => (line, false),
     };
-    // Element-hiding markers already handled; a bare `#` here means a URL part.
     let (pattern, options) = match body.split_once('$') {
         Some((p, o)) => (p, Some(o)),
         None => (body, None),
@@ -420,7 +378,6 @@ fn network_rule(line: &str) -> Option<String> {
     if pattern.is_empty() {
         return None;
     }
-    // Regex-literal filters are rare and WebKit's dialect differs; skip them.
     if pattern.starts_with('/') && pattern.ends_with('/') {
         return None;
     }
@@ -461,8 +418,6 @@ fn network_rule(line: &str) -> Option<String> {
                     }
                 }
             }
-            // Rewriting, CSP injection, scriptlets and the rest have no
-            // content-blocker equivalent.
             _ => return None,
         }
     }
@@ -506,13 +461,11 @@ fn network_rule(line: &str) -> Option<String> {
     ))
 }
 
-/// Adblock pattern → the limited regex WebKit's content blocker accepts.
 fn url_filter(pattern: &str) -> Option<String> {
     let mut rest = pattern;
     let mut out = String::new();
 
     if let Some(stripped) = rest.strip_prefix("||") {
-        // Domain anchor: match the host or any subdomain of it.
         out.push_str("^[^:]+://+([^:/?#]+\\.)?");
         rest = stripped;
     } else if let Some(stripped) = rest.strip_prefix('|') {
@@ -531,21 +484,18 @@ fn url_filter(pattern: &str) -> Option<String> {
     for c in rest.chars() {
         match c {
             '*' => out.push_str(".*"),
-            // A separator is anything that isn't part of a name.
             '^' => out.push_str("[/:?=&]"),
             '.' | '+' | '?' | '$' | '{' | '}' | '(' | ')' | '[' | ']' | '\\' | '|' => {
                 out.push('\\');
                 out.push(c);
             }
             c if c.is_ascii_graphic() || c == ' ' => out.push(c),
-            // WebKit wants ASCII patterns; punycode would be a guess.
             _ => return None,
         }
     }
     if anchor_end {
         out.push('$');
     }
-    // A filter that matches everything would block the whole web.
     if out == ".*" || out.is_empty() {
         return None;
     }
@@ -578,7 +528,6 @@ fn join_strings(values: &[String]) -> String {
         .join(",")
 }
 
-// ---- on-disk caches -----------------------------------------------------------
 
 fn allowlist_path() -> PathBuf {
     config::data_dir().join("adblock-allowlist")
@@ -635,20 +584,12 @@ fn write_cosmetic_cache(generic: &str, domains: &HashMap<String, String>) {
     let _ = std::fs::write(domains_path, out);
 }
 
-// ---- YouTube ------------------------------------------------------------------
 
-/// Where the YouTube rules apply. Embeds run in a youtube-nocookie or
-/// youtube.com iframe, so the rules go into every frame on these hosts.
 const YOUTUBE_HOSTS: &[&str] = &[
     "*://*.youtube.com/*",
     "*://*.youtube-nocookie.com/*",
 ];
 
-/// YouTube serves its ads from its own domain and inside the same player
-/// response as the video, so the network blocker cannot see them. This does
-/// what uBlock's scriptlets do: strip the ad fields out of player responses
-/// before the player reads them, and, should an ad still start, mute it, jump
-/// to its end and press Skip, then put the volume back.
 const YOUTUBE_JS: &str = r#"
 (() => {
   if (window.__browserYoutubeAds) return;
@@ -663,7 +604,6 @@ const YOUTUBE_JS: &str = r#"
     return value;
   };
 
-  // The first player response is inline in the page as `var ytInitialPlayerResponse = {…}`.
   let initial;
   try {
     Object.defineProperty(window, 'ytInitialPlayerResponse', {
@@ -673,13 +613,11 @@ const YOUTUBE_JS: &str = r#"
     });
   } catch (e) {}
 
-  // Later ones (navigating between videos) arrive through fetch or XHR.
   const parse = JSON.parse;
   JSON.parse = function () { return prune(parse.apply(this, arguments)); };
   const json = Response.prototype.json;
   Response.prototype.json = function () { return json.apply(this, arguments).then(prune); };
 
-  // Fallback for ads that still get through.
   let saved = null;
   const tick = () => {
     const player = document.querySelector('.html5-video-player');
@@ -697,7 +635,6 @@ const YOUTUBE_JS: &str = r#"
       video.muted = saved.muted;
       saved = null;
     }
-    // The "ad blockers are not allowed" dialog: remove it and keep playing.
     const enforcement = document.querySelector('ytd-enforcement-message-view-model');
     if (enforcement) {
       (enforcement.closest('tp-yt-paper-dialog') || enforcement).remove();
@@ -710,7 +647,6 @@ const YOUTUBE_JS: &str = r#"
 })();
 "#;
 
-/// Ad slots in the feed, search results, the watch page and the player.
 const YOUTUBE_CSS: &str = "
 #masthead-ad, #player-ads, ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer,
 ytd-banner-promo-renderer, ytd-promoted-sparkles-web-renderer, ytd-promoted-video-renderer,
@@ -723,7 +659,6 @@ ytm-promoted-sparkles-web-renderer, ytm-companion-ad-renderer, ad-slot-renderer
 { display: none !important; }
 ";
 
-/// Install the YouTube rules, unless blocking is switched off for YouTube.
 pub fn install_youtube(browser: &Rc<Browser>) {
     if browser.adblock.allowlist.borrow().contains("youtube.com") {
         return;

@@ -1,4 +1,3 @@
-// Later phases consume the config/command surface that phase 1 only sketches.
 #![allow(dead_code)]
 
 pub const APP_NAME: &str = "browser";
@@ -25,7 +24,6 @@ use gtk::prelude::*;
 
 const APP_ID: &str = "dev.bobi.browser";
 
-/// URLs given on the command line, e.g. from the .desktop file's `%U`.
 fn urls(line: &gio::ApplicationCommandLine) -> Vec<String> {
     let cwd = line.cwd();
     line.arguments()
@@ -38,11 +36,6 @@ fn urls(line: &gio::ApplicationCommandLine) -> Vec<String> {
 }
 
 fn main() -> glib::ExitCode {
-    // GTK 4.16+ composites with Vulkan on Wayland. On older Intel GPUs that
-    // means Mesa's hasvk driver, which Mesa itself reports as incomplete
-    // ("Ivy Bridge Vulkan support is incomplete"), and every WebKit frame goes
-    // through it. GTK's GL renderer is the mature path there. An explicit
-    // GSK_RENDERER (e.g. `GSK_RENDERER=vulkan`) still wins.
     if std::env::var_os("GSK_RENDERER").is_none() {
         std::env::set_var("GSK_RENDERER", "gl");
     }
@@ -50,9 +43,6 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
-    // This runs in the first instance for every launch, with the arguments of
-    // the one just started: a second `browser <url>` adds a tab to the window
-    // that is already open.
     let running: Rc<RefCell<Option<Rc<browser::Browser>>>> = Rc::default();
     app.connect_command_line(move |app, line| {
         let urls = urls(line);

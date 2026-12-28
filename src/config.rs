@@ -1,5 +1,3 @@
-//! Runtime configuration. One struct, settable from the rc file and `:set`.
-
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -12,48 +10,29 @@ pub enum TabsPosition {
 pub enum TabsShow {
     Always,
     Never,
-    /// Reveal the sidebar only while switching tabs.
     Auto,
 }
 
 #[derive(Clone, Debug)]
 pub struct Tabs {
     pub position: TabsPosition,
-    /// Only used when `labels` is on; an icon-only sidebar is sized to fit
-    /// the favicon.
     pub width: i32,
     pub show: TabsShow,
-    /// Show the page title next to the favicon.
     pub labels: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct Config {
     pub tabs: Tabs,
-    /// Let a page steal focus into a text box on load. Off, like Tridactyl,
-    /// so `j` scrolls instead of typing into a search field.
     pub allow_autofocus: bool,
-    /// Which dark-mode engine pages get. Off by default: inverting a site
-    /// that is already dark looks worse than leaving it alone, so this is an
-    /// opt-in (`set dark reader` after `:darkmode update`).
     pub dark: crate::dark::Engine,
-    /// What pages see as `prefers-color-scheme`. Dark by default, matching the
-    /// chrome: sites with their own dark theme then use it at no cost.
     pub colorscheme: crate::dark::ColorScheme,
-    /// Animate `j`/`k`/`<C-d>` and friends instead of jumping.
     pub smoothscroll: bool,
-    /// Steer sites away from VP9/AV1 video. Older GPUs (anything before
-    /// Intel's 7th generation) cannot decode those in hardware, so YouTube
-    /// falls back to the CPU; H.264 is far cheaper and hardware-decodable.
     pub h264only: bool,
     pub home: String,
     pub search: String,
     pub download_dir: PathBuf,
-    /// Reopen last session's tabs at startup.
     pub restore_session: bool,
-    /// Inject the cosmetic filter stylesheet into every frame. On by default,
-    /// because most ads live in an iframe; `top` is cheaper on pages with many
-    /// frames, at the cost of letting those ads through.
     pub adblock_all_frames: bool,
 }
 
@@ -80,7 +59,6 @@ impl Default for Config {
     }
 }
 
-/// Option names, for `:set ` completion.
 pub const OPTIONS: &[&str] = &[
     "adblock.frames",
     "allowautofocus",
@@ -99,7 +77,6 @@ pub const OPTIONS: &[&str] = &[
 ];
 
 impl Config {
-    /// Backs `:set key value`. Unknown keys are an error, not a silent no-op.
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
         match key {
             "tabs.position" => {
@@ -198,12 +175,10 @@ fn boolean(key: &str, value: &str) -> Result<bool, String> {
     }
 }
 
-/// `$XDG_CONFIG_HOME/browser`, where the rc file lives.
 pub fn config_dir() -> PathBuf {
     gtk::glib::user_config_dir().join(crate::APP_NAME)
 }
 
-/// `$XDG_DATA_HOME/browser`, for cookies, history and the filter cache.
 pub fn data_dir() -> PathBuf {
     gtk::glib::user_data_dir().join(crate::APP_NAME)
 }
@@ -212,7 +187,6 @@ pub fn cache_dir() -> PathBuf {
     gtk::glib::user_cache_dir().join(crate::APP_NAME)
 }
 
-/// The bundled new-tab page, if it is where the source tree put it.
 fn new_tab_page() -> String {
     let installed = std::env::current_exe()
         .ok()

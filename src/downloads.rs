@@ -1,10 +1,3 @@
-//! Downloads, and the rule that PDFs are files rather than pages.
-//!
-//! A response whose MIME type is `application/pdf` is turned into a download
-//! in `decide-policy`, before anything renders — which also keeps WebKit's
-//! built-in PDF viewer out of the way. Destinations are chosen without a
-//! prompt and progress goes to the status line.
-
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -14,20 +7,16 @@ use webkit::prelude::*;
 
 use crate::browser::Browser;
 
-/// MIME types that always go to disk.
 const DOWNLOAD_TYPES: &[&str] = &["application/pdf", "application/x-pdf"];
 
-/// Per-download bookkeeping for the status line.
 #[derive(Default)]
 struct Progress {
     name: String,
     received: u64,
-    /// The last percentage reported; data arrives far more often than it moves.
     percent: Option<u64>,
     failed: bool,
 }
 
-/// Session-wide: every download, however it starts, lands here.
 pub fn init(browser: &Rc<Browser>) {
     let b = browser.clone();
     browser.session().connect_download_started(move |_, download| {
@@ -65,12 +54,9 @@ pub fn init(browser: &Rc<Browser>) {
         let shared = state.clone();
         download.connect_finished(move |download| {
             let progress = shared.borrow();
-            // Also emitted after a failure, which has been reported already.
             if progress.failed {
                 return;
             }
-            // A dropped connection counts as finished to WebKit, but the
-            // server said how much there should be.
             let expected = download.response().map_or(0, |r| r.content_length());
             if progress.received < expected {
                 browser.echo_error(&format!(
@@ -93,7 +79,6 @@ pub fn init(browser: &Rc<Browser>) {
     });
 }
 
-/// Per view: intercept responses we refuse to render.
 pub fn attach(_browser: &Rc<Browser>, view: &webkit::WebView) {
     view.connect_decide_policy(|_, decision, kind| {
         if kind != webkit::PolicyDecisionType::Response {
@@ -108,7 +93,6 @@ pub fn attach(_browser: &Rc<Browser>, view: &webkit::WebView) {
             .unwrap_or_default()
             .to_lowercase();
         let forced = DOWNLOAD_TYPES.iter().any(|t| mime == *t);
-        // Anything WebKit can't render would otherwise be a blank page.
         if forced || !response.is_mime_type_supported() {
             decision.download();
             return true;
@@ -117,7 +101,6 @@ pub fn attach(_browser: &Rc<Browser>, view: &webkit::WebView) {
     });
 }
 
-/// `name.pdf`, `name-1.pdf`, … — never silently overwrite.
 fn unique_path(directory: &Path, suggested: &str) -> PathBuf {
     let suggested = sanitize(suggested);
     let candidate = directory.join(&suggested);
@@ -141,7 +124,6 @@ fn unique_path(directory: &Path, suggested: &str) -> PathBuf {
     directory.join(format!("{stem}-{}{extension}", glib::random_int()))
 }
 
-/// A server-suggested name must not escape the download directory.
 fn sanitize(suggested: &str) -> String {
     let name = suggested
         .rsplit(['/', '\\'])

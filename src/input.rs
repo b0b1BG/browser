@@ -1,10 +1,3 @@
-//! Modes and the key parser.
-//!
-//! Keys are caught in the capture phase on the window, so a page can never
-//! swallow a binding. A binding maps a key sequence to an ex command string —
-//! the same strings the rc file and the command line use — so there is one
-//! execution path for every way of invoking something.
-
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -19,15 +12,10 @@ use crate::browser::Browser;
 pub enum Mode {
     #[default]
     Normal,
-    /// An editable element has focus; keys go to the page.
     Insert,
-    /// Hint labels are showing; keys go to the hint script.
     Hint,
-    /// The command line has focus.
     Command,
-    /// Everything except Shift-Insert goes to the page.
     Ignore,
-    /// Browsing the tab sidebar with j/k.
     Sidebar,
 }
 
@@ -44,17 +32,13 @@ impl Mode {
     }
 }
 
-/// Counts above this are a typo, not an intention.
 const MAX_COUNT: u32 = 10_000;
 
-/// How long an incomplete sequence (`g` on its own) waits for its next key.
 const PENDING_TIMEOUT_MS: u32 = 1000;
 
 pub struct Input {
     pub mode: Mode,
-    /// Keys typed so far in an unfinished sequence, e.g. `g` or `;`.
     pending: String,
-    /// The `5` in `5j`.
     count: Option<u32>,
     timeout: Option<glib::SourceId>,
     normal: BTreeMap<String, String>,
@@ -73,7 +57,6 @@ impl Input {
         }
     }
 
-    /// `:bind <keys> <command>`; an empty command unbinds.
     pub fn bind(&mut self, mode: Mode, keys: &str, command: &str) {
         let map = self.map_mut(mode);
         if command.is_empty() {
@@ -112,19 +95,13 @@ impl Default for Input {
     }
 }
 
-/// What the parser decided to do with a key.
 enum Step {
-    /// Run this command with this count.
     Run(String, Option<u32>),
-    /// Part of a longer sequence; swallow the key and wait.
     Pending,
-    /// Nothing matched; swallow and reset.
     Reset,
-    /// Not ours — let the page have it.
     Pass,
 }
 
-/// Install the capture-phase handler. Every key in the window starts here.
 pub fn attach(browser: &Rc<Browser>) {
     let controller = gtk::EventControllerKey::new();
     controller.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -143,7 +120,6 @@ fn handle(browser: &Rc<Browser>, key: &str) -> glib::Propagation {
     let mode = browser.input.borrow().mode;
 
     match mode {
-        // The entry widget owns these keys.
         Mode::Command => return glib::Propagation::Proceed,
         Mode::Insert => {
             if key == "<Esc>" {
@@ -205,12 +181,10 @@ fn handle(browser: &Rc<Browser>, key: &str) -> glib::Propagation {
 fn step(browser: &Rc<Browser>, mode: Mode, key: &str) -> Step {
     let mut input = browser.input.borrow_mut();
 
-    // Digits are a count while no sequence is in flight; `0` only continues one.
     if input.pending.is_empty() && key.len() == 1 {
         let c = key.chars().next().expect("len 1");
         if c.is_ascii_digit() && !(c == '0' && input.count.is_none()) {
             let digit = c.to_digit(10).expect("ascii digit");
-            // Clamp rather than overflow: nobody means `99999999999j`.
             let count = (input.count.unwrap_or(0).saturating_mul(10) + digit).min(MAX_COUNT);
             input.count = Some(count);
             return Step::Pending;
@@ -237,7 +211,6 @@ fn step(browser: &Rc<Browser>, mode: Mode, key: &str) -> Step {
     }
 
     input.clear_pending();
-    // Unbound keys reach the page in normal mode; the sidebar keeps them.
     if mode == Mode::Sidebar {
         Step::Reset
     } else {
@@ -245,29 +218,23 @@ fn step(browser: &Rc<Browser>, mode: Mode, key: &str) -> Step {
     }
 }
 
-/// After the timeout an incomplete sequence is dropped, so `g` alone is
-/// forgotten rather than poisoning the next key.
 fn arm_timeout(browser: &Rc<Browser>) {
     let b = browser.clone();
     let id = glib::timeout_add_local_once(
         std::time::Duration::from_millis(PENDING_TIMEOUT_MS as u64),
         move || {
             let mut input = b.input.borrow_mut();
-            // This is the timer that is running; it removes itself.
             input.timeout = None;
             input.clear_pending();
             drop(input);
             b.show_pending("");
         },
     );
-    // Digits of a count each arm it again; the earlier timer must not fire
-    // and drop the count half-way through.
     if let Some(previous) = browser.input.borrow_mut().timeout.replace(id) {
         previous.remove();
     }
 }
 
-/// Render a key press in Tridactyl/vim notation: `j`, `J`, `<C-d>`, `<Esc>`.
 pub fn notation(keyval: gdk::Key, state: gdk::ModifierType) -> Option<String> {
     use gdk::Key;
 
@@ -308,7 +275,6 @@ pub fn notation(keyval: gdk::Key, state: gdk::ModifierType) -> Option<String> {
         return Some(format!("<{prefix}{name}>"));
     }
 
-    // Modifier keys on their own are not events we act on.
     if matches!(
         keyval,
         Key::Shift_L
@@ -339,7 +305,6 @@ pub fn notation(keyval: gdk::Key, state: gdk::ModifierType) -> Option<String> {
         if alt {
             prefix.push_str("A-");
         }
-        // Control characters come back as U+0001.., so use the plain keyval.
         let base = keyval.to_lower().to_unicode().unwrap_or(ch);
         if shift {
             prefix.push_str("S-");
@@ -359,10 +324,8 @@ fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Tridactyl's defaults, trimmed to the commands this browser implements.
 fn default_normal_bindings() -> BTreeMap<String, String> {
     map(&[
-        // Scrolling
         ("j", "scrollline 3"),
         ("k", "scrollline -3"),
         ("h", "scrollpx -40"),
@@ -376,12 +339,10 @@ fn default_normal_bindings() -> BTreeMap<String, String> {
         ("<C-f>", "scrollpage 1"),
         ("<C-b>", "scrollpage -1"),
         ("<Space>", "scrollpage 0.5"),
-        // History and reload
         ("H", "back"),
         ("L", "forward"),
         ("r", "reload"),
         ("R", "reloadhard"),
-        // Opening
         ("o", "fillcmdline open"),
         ("O", "fillcmdline_withurl open"),
         ("t", "fillcmdline tabopen"),
@@ -389,7 +350,6 @@ fn default_normal_bindings() -> BTreeMap<String, String> {
         ("w", "fillcmdline winopen"),
         ("p", "clipboard open"),
         ("P", "clipboard tabopen"),
-        // Tabs
         ("d", "tabclose"),
         ("u", "undo"),
         ("J", "tabprev"),
@@ -400,7 +360,6 @@ fn default_normal_bindings() -> BTreeMap<String, String> {
         ("A", "bookmark"),
         ("gv", "togglesidebar"),
         ("gs", "sidebarfocus"),
-        // Yank, find, zoom, focus
         ("yy", "clipboard yank"),
         ("/", "fillcmdline_nohistory find"),
         ("n", "findnext"),
@@ -409,13 +368,11 @@ fn default_normal_bindings() -> BTreeMap<String, String> {
         ("zo", "zoom -0.1 true"),
         ("zz", "zoom 1"),
         ("gi", "focusinput"),
-        // Hints
         ("f", "hint"),
         ("F", "hint -t"),
         (";y", "hint -y"),
         (";t", "hint -b"),
         (";i", "hint -i"),
-        // Command line
         (":", "fillcmdline_nohistory"),
         ("<S-Insert>", "mode ignore"),
     ])
@@ -436,5 +393,4 @@ fn default_sidebar_bindings() -> BTreeMap<String, String> {
     ])
 }
 
-/// Shared state the command layer needs to poke at.
 pub type Shared = RefCell<Input>;

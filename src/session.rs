@@ -1,9 +1,3 @@
-//! Persistence: the tab session, bookmarks, and the history that backs `o`
-//! completion.
-//!
-//! All plain tab-separated text in the data directory — small, easy to
-//! inspect, and nothing to parse wrongly after a crash.
-
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -12,15 +6,11 @@ use std::rc::Rc;
 use crate::browser::Browser;
 use crate::config;
 
-/// Entries kept for completion. Older ones are dropped on save.
 const HISTORY_LIMIT: usize = 5000;
 
-/// A page we can offer again: `(uri, title)`.
 pub type Entry = (String, String);
 
 thread_local! {
-    /// Completion looks through these on every keystroke, so they are read
-    /// once and kept in step with the files from then on.
     static HISTORY: RefCell<Option<Vec<Entry>>> = const { RefCell::new(None) };
     static BOOKMARKS: RefCell<Option<Vec<Entry>>> = const { RefCell::new(None) };
 }
@@ -37,8 +27,6 @@ fn bookmarks_path() -> PathBuf {
     config::data_dir().join("bookmarks")
 }
 
-/// Write beside the file and rename over it, so a crash or a full disk leaves
-/// the old contents rather than half of the new ones.
 fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -52,7 +40,6 @@ fn one_line(text: &str) -> String {
     text.replace(['\t', '\n', '\r'], " ")
 }
 
-// ---- the tab session ----------------------------------------------------------
 
 struct SavedTab {
     parent: u64,
@@ -60,7 +47,6 @@ struct SavedTab {
     title: String,
 }
 
-/// `active-index` on the first line, then `parent_id<TAB>uri<TAB>title` per tab.
 fn format_session(active: usize, tabs: &[SavedTab]) -> String {
     let mut out = format!("{active}\n");
     for tab in tabs {
@@ -69,7 +55,6 @@ fn format_session(active: usize, tabs: &[SavedTab]) -> String {
     out
 }
 
-/// Titles are optional: files from before they were saved lack them.
 fn parse_session(text: &str) -> (usize, Vec<SavedTab>) {
     let mut lines = text.lines();
     let active = lines.next().unwrap_or("0").trim().parse().unwrap_or(0);
@@ -96,8 +81,6 @@ pub fn save(browser: &Rc<Browser>) {
         if uri.is_empty() || uri == "about:blank" {
             continue;
         }
-        // Blank tabs are skipped, so the active one is counted among those
-        // that are written, not among those that are open.
         if i <= selected {
             active = tabs.len();
         }
@@ -110,8 +93,6 @@ pub fn save(browser: &Rc<Browser>) {
     let _ = write_atomic(&session_path(), &format_session(active, &tabs));
 }
 
-/// Restore the saved tabs. Returns false when there was nothing to restore,
-/// so the caller can fall back to the home page.
 pub fn restore(browser: &Rc<Browser>) -> bool {
     if !browser.config.borrow().restore_session {
         return false;
@@ -128,30 +109,23 @@ pub fn restore(browser: &Rc<Browser>) -> bool {
         let tab = browser.new_tab(None);
         tab.set_parent_id(entry.parent);
         tab.set_uri(entry.uri.as_str());
-        // Without a saved title the row falls back to the URL.
         tab.set_title(entry.title.as_str());
-        // Loading waits until the tab is first selected.
         tab.set_pending(entry.uri.as_str());
         browser.fetch_favicon(&tab);
     }
     browser.tabs.select(active as u32);
-    // Selecting the tab that is already selected emits no notify, so the one
-    // tab the user is about to look at is loaded here rather than lazily.
     if let Some(tab) = browser.tabs.nth(active as u32) {
         browser.load_pending(&tab);
     }
     true
 }
 
-// ---- history ------------------------------------------------------------------
 
-/// Record a visit. Called when a page finishes loading.
 pub fn record(uri: &str, title: &str) {
     if uri.is_empty() || uri.starts_with("about:") || uri.starts_with("file:") {
         return;
     }
     let entry = (uri.to_string(), one_line(title));
-    // Read the file first: once the line is appended it would count twice.
     with_history(|_| ());
     let _ = std::fs::create_dir_all(config::data_dir());
     use std::io::Write;
@@ -171,7 +145,6 @@ pub fn record(uri: &str, title: &str) {
     });
 }
 
-/// Most recent first, de-duplicated by URL.
 fn with_history<R>(f: impl FnOnce(&[Entry]) -> R) -> R {
     HISTORY.with_borrow_mut(|history| {
         f(history.get_or_insert_with(|| {
@@ -180,7 +153,6 @@ fn with_history<R>(f: impl FnOnce(&[Entry]) -> R) -> R {
     })
 }
 
-/// `uri<TAB>title` lines, newest last in the file and first in the result.
 fn parse_entries(text: &str) -> Vec<Entry> {
     let mut seen = HashSet::new();
     text.lines()
@@ -192,7 +164,6 @@ fn parse_entries(text: &str) -> Vec<Entry> {
         .collect()
 }
 
-/// Oldest first, matching the append order.
 fn format_entries(entries: &[Entry]) -> String {
     entries
         .iter()
@@ -201,7 +172,6 @@ fn format_entries(entries: &[Entry]) -> String {
         .collect()
 }
 
-/// Rewrite the file with just the entries we keep, so it can't grow forever.
 pub fn compact() {
     with_history(|entries| {
         if !entries.is_empty() {
@@ -210,7 +180,6 @@ pub fn compact() {
     });
 }
 
-// ---- bookmarks ----------------------------------------------------------------
 
 fn with_bookmarks<R>(f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {
     BOOKMARKS.with_borrow_mut(|bookmarks| {
@@ -220,7 +189,6 @@ fn with_bookmarks<R>(f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {
     })
 }
 
-/// Add the page, or remove it if it is there. Returns whether it is now kept.
 pub fn toggle_bookmark(uri: &str, title: &str) -> Result<bool, String> {
     with_bookmarks(|bookmarks| {
         let mut changed = bookmarks.clone();
@@ -236,17 +204,13 @@ pub fn toggle_bookmark(uri: &str, title: &str) -> Result<bool, String> {
     })
 }
 
-// ---- completion ---------------------------------------------------------------
 
-/// A page offered on the command line.
 pub struct Suggestion {
     pub uri: String,
     pub title: String,
     pub bookmarked: bool,
 }
 
-/// Pages matching every word of `query`: bookmarks before history, and
-/// addresses that start with the query before ones that merely contain it.
 pub fn suggest(query: &str, limit: usize) -> Vec<Suggestion> {
     let bookmarks = with_bookmarks(|b| b.clone());
     with_history(|history| rank(query, &bookmarks, history, limit))
@@ -275,7 +239,6 @@ fn rank(query: &str, bookmarks: &[Entry], history: &[Entry], limit: usize) -> Ve
                 .then(|| (bare(&uri).starts_with(&query), bookmarked, entry))
         })
         .collect();
-    // Stable, so recency still decides between equals.
     found.sort_by_key(|(prefix, bookmarked, _)| (!prefix, !bookmarked));
     found
         .into_iter()
@@ -288,15 +251,11 @@ fn rank(query: &str, bookmarks: &[Entry], history: &[Entry], limit: usize) -> Ve
         .collect()
 }
 
-/// The address the way people type it: no scheme, no `www.`.
 fn bare(uri: &str) -> &str {
     let rest = uri.split_once("://").map_or(uri, |(_, rest)| rest);
     rest.strip_prefix("www.").unwrap_or(rest)
 }
 
-/// `:clearcache` — drop WebKit's disk cache. There is no API for this in
-/// WebKitGTK 6, so the directories go directly; the running web processes keep
-/// their open handles, which is why this lands on the next start.
 pub fn clear_cache(browser: &Rc<Browser>) {
     let mut freed = 0u64;
     for name in ["WebKitCache", "CacheStorage"] {

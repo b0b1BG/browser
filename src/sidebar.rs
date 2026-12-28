@@ -1,6 +1,3 @@
-//! Vertical tabs: a `ListView` bound straight to the tab model, so rows follow
-//! the `Tab` properties that the WebView signals write into.
-
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
@@ -12,7 +9,6 @@ use std::rc::Rc;
 
 use crate::tabs::{Tab, Tabs};
 
-/// Width of an icon-only row: favicon plus its padding.
 pub const ICON_WIDTH: i32 = 34;
 
 pub fn build(tabs: &Rc<Tabs>, labels: &Rc<Cell<bool>>) -> gtk::Widget {
@@ -32,8 +28,6 @@ pub fn build(tabs: &Rc<Tabs>, labels: &Rc<Cell<bool>>) -> gtk::Widget {
     scroller.upcast()
 }
 
-/// Rows are rebuilt wholesale when `tabs.labels` changes — a new factory is
-/// the only way to make the ListView drop its recycled rows.
 pub fn refresh(browser: &Rc<Browser>, tabs: &Rc<Tabs>, labels: &Rc<Cell<bool>>) {
     if let Some(view) = list_view(browser) {
         view.set_factory(Some(&factory(tabs, labels)));
@@ -45,8 +39,6 @@ fn factory(tabs: &Rc<Tabs>, labels: &Rc<Cell<bool>>) -> gtk::SignalListItemFacto
     let model = tabs.clone();
     let labels = labels.clone();
 
-    // Everything is wired with property expressions at setup time, so rows
-    // survive ListView recycling without us tracking handler ids.
     factory.connect_setup(move |_, item| {
         let item = item
             .downcast_ref::<gtk::ListItem>()
@@ -77,7 +69,6 @@ fn factory(tabs: &Rc<Tabs>, labels: &Rc<Cell<bool>>) -> gtk::SignalListItemFacto
         item.set_child(Some(&row));
 
         let tab = item.property_expression("item");
-        // A page without an icon still needs something to click on.
         let fallback = fallback_icon();
         tab.chain_property::<Tab>("favicon")
             .chain_closure_with_callback(move |values| {
@@ -93,8 +84,6 @@ fn factory(tabs: &Rc<Tabs>, labels: &Rc<Cell<bool>>) -> gtk::SignalListItemFacto
             tab.chain_property::<Tab>("loading")
                 .bind(&spinner, "visible", gtk::Widget::NONE);
         } else {
-            // Without a title there is nowhere to put a spinner, so the row
-            // dims itself while the page loads.
             tab.chain_property::<Tab>("label")
                 .bind(&row, "tooltip-text", gtk::Widget::NONE);
             tab.chain_property::<Tab>("loading")
@@ -104,8 +93,6 @@ fn factory(tabs: &Rc<Tabs>, labels: &Rc<Cell<bool>>) -> gtk::SignalListItemFacto
                 .bind(&favicon, "opacity", gtk::Widget::NONE);
         }
 
-        // Drag a row onto another to reorder; the row's own position is read
-        // at drag time, so it stays right as the list changes underneath.
         let source = gtk::DragSource::builder()
             .actions(gdk::DragAction::MOVE)
             .build();
@@ -137,7 +124,6 @@ fn factory(tabs: &Rc<Tabs>, labels: &Rc<Cell<bool>>) -> gtk::SignalListItemFacto
     factory
 }
 
-/// A generic page icon, in the sidebar's own text colour.
 fn fallback_icon() -> gdk::Paintable {
     let display = gdk::Display::default().expect("a window needs a display");
     gtk::IconTheme::for_display(&display)
@@ -152,7 +138,6 @@ fn fallback_icon() -> gdk::Paintable {
         .upcast()
 }
 
-/// Scroll the active tab's row into view.
 pub fn reveal(browser: &Rc<Browser>, index: u32) {
     if let Some(view) = list_view(browser) {
         view.scroll_to(index, gtk::ListScrollFlags::NONE, None);
@@ -167,8 +152,6 @@ fn list_view(browser: &Rc<Browser>) -> Option<gtk::ListView> {
         .and_downcast::<gtk::ListView>()
 }
 
-/// Mouse behaviour: click switches tab (the selection model does that for us),
-/// middle-click closes.
 pub fn wire(browser: &Rc<Browser>) {
     let Some(list) = list_view(browser) else {
         return;
@@ -188,8 +171,6 @@ pub fn wire(browser: &Rc<Browser>) {
     list.add_controller(middle);
 }
 
-/// Which row is under the pointer. ListView has no hit-test, so we walk the
-/// rows and compare allocations.
 fn row_at(list: &gtk::ListView, x: f64, y: f64) -> Option<u32> {
     let mut child = list.first_child();
     let mut index = 0u32;

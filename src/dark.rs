@@ -1,15 +1,3 @@
-//! Dark mode.
-//!
-//! First, pages are asked for their own dark theme: `colorscheme dark` makes
-//! WebKit answer `prefers-color-scheme: dark`, which costs nothing and is how
-//! Google, GitHub, Wikipedia, YouTube and most large sites go dark.
-//!
-//! Then, for pages that are still light, two engines: a CSS invert that works
-//! offline, and Dark Reader (MIT), which looks far better but has to be
-//! downloaded once. Neither touches a page that is already dark — inverting
-//! one is what used to turn Google white. Both are per-site switchable through
-//! an allowlist of hosts that stay untouched.
-
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -20,7 +8,6 @@ use gtk::glib;
 use crate::browser::Browser;
 use crate::config;
 
-/// Chrome theming: the sidebar, status line and command line.
 const GTK_CSS: &str = "
 .sidebar { background: #16181a; }
 .tabs { background: transparent; color: #c5c8c6; }
@@ -36,10 +23,6 @@ const GTK_CSS: &str = "
 .dim { color: #8a8f93; }
 ";
 
-/// Invert everything, then invert media back so photos stay photos. Keyed on
-/// an attribute the detection script sets, so a page that is already dark is
-/// never inverted. SVG is left alone: it is mostly monochrome icons, which
-/// should flip with the text around them.
 const INVERT_CSS: &str = "
 html[data-browser-dark] {
   filter: invert(1) hue-rotate(180deg) !important;
@@ -51,9 +34,6 @@ html[data-browser-dark] :is(img:not(picture img), picture, video, canvas, iframe
 }
 ";
 
-/// Decides, once the document is parsed, whether the page is light enough to
-/// need darkening, then switches the engine on. `__ENGINE__` is replaced with
-/// `invert` or `reader`.
 const DETECT_JS: &str = r#"
 (() => {
   if (window.__browserDarkDetect) return;
@@ -76,8 +56,6 @@ const DETECT_JS: &str = r#"
       const c = rgb(getComputedStyle(el).backgroundColor);
       if (c) return luminance(c) < 0.2;
     }
-    // Nothing painted, so the canvas colour shows: dark only when the page
-    // opted into it through `color-scheme` and we asked for dark.
     const scheme = getComputedStyle(document.documentElement).colorScheme || '';
     return /dark/.test(scheme) && matchMedia('(prefers-color-scheme: dark)').matches;
   };
@@ -96,20 +74,16 @@ const DETECT_JS: &str = r#"
   } else {
     check();
   }
-  // Pages that only get their background late are still caught.
   window.addEventListener('load', () => setTimeout(check, 300), { once: true });
 })();
 "#;
 
-/// Where Dark Reader is fetched from; it is cached in the data directory.
 const DARKREADER_URL: &str = "https://unpkg.com/darkreader@4/darkreader.js";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Engine {
     Off,
-    /// CSS filter inversion — always available.
     Invert,
-    /// Dark Reader, if it has been downloaded.
     Reader,
 }
 
@@ -133,9 +107,7 @@ impl Engine {
 }
 
 pub struct Dark {
-    /// Hosts that stay in their original colours.
     allowlist: RefCell<BTreeSet<String>>,
-    /// Dark Reader's source, once downloaded.
     reader_js: RefCell<Option<String>>,
 }
 
@@ -154,10 +126,6 @@ impl Default for Dark {
     }
 }
 
-/// `scheme` is what pages are told through `prefers-color-scheme`. WebKitGTK
-/// reads it from GTK's `gtk-interface-color-scheme` (the old prefer-dark flag
-/// no longer reaches pages), so GTK's own widgets follow it too; the sidebar,
-/// status line and command line keep their dark CSS either way.
 pub fn apply_color_scheme(scheme: ColorScheme) {
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_interface_color_scheme(match scheme {
@@ -202,8 +170,6 @@ pub fn apply_gtk_theme() {
     }
 }
 
-/// Add whatever the current engine needs. Called from the browser's single
-/// script-installation path, so it survives every other `:set`.
 pub fn install(browser: &Rc<Browser>) {
     let engine = browser.config.borrow().dark;
     if engine == Engine::Off {
@@ -252,7 +218,6 @@ pub fn install(browser: &Rc<Browser>) {
         .add_script(&script(&DETECT_JS.replace("__ENGINE__", engine.name())));
 }
 
-/// `:darkmode [on|off|toggle|invert|reader|update]`.
 pub fn command(browser: &Rc<Browser>, args: &str) -> Result<(), String> {
     match args.trim() {
         "update" => {
@@ -277,7 +242,6 @@ pub fn command(browser: &Rc<Browser>, args: &str) -> Result<(), String> {
             Ok(())
         }
         other => {
-            // `:darkmode invert|reader` switches engine globally.
             let engine = Engine::parse(other)?;
             browser.config.borrow_mut().dark = engine;
             browser.refresh_user_scripts();
@@ -288,7 +252,6 @@ pub fn command(browser: &Rc<Browser>, args: &str) -> Result<(), String> {
     }
 }
 
-/// Per-site toggle: add or remove this host from the allowlist.
 fn set_site(browser: &Rc<Browser>, dark: bool) -> Result<(), String> {
     let host = current_host(browser).ok_or("darkmode: no site")?;
     {

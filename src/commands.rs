@@ -1,7 +1,3 @@
-//! Ex commands. One parser serves the rc file, the command line and every
-//! key binding, so `bind j scrollline 10` and `:scrollline 10` take the same
-//! path.
-
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -10,7 +6,6 @@ use webkit::prelude::*;
 use crate::browser::{Browser, OpenIn};
 use crate::input::Mode;
 
-/// Every command name, for command-line completion.
 pub const COMMANDS: &[&str] = &[
     "adblock", "back", "bgopen", "bind", "bookmark", "buffer", "clearcache", "clipboard", "darkmode", "find",
     "findnext", "findprev", "focusinput", "forward", "hint", "home", "mode", "nohlsearch", "open", "qall",
@@ -19,10 +14,8 @@ pub const COMMANDS: &[&str] = &[
     "tabopen", "tabprev", "togglesidebar", "unbind", "undo", "winopen", "zoom",
 ];
 
-/// Commands whose argument is a URL.
 pub const URL_COMMANDS: &[&str] = &["open", "o", "tabopen", "t", "bgopen", "winopen", "w"];
 
-/// Run one command line. `count` is the `5` in `5j`, if any.
 pub fn execute(browser: &Rc<Browser>, line: &str, count: Option<u32>) {
     let line = line.trim();
     if line.is_empty() || line.starts_with('"') || line.starts_with('#') {
@@ -34,21 +27,17 @@ pub fn execute(browser: &Rc<Browser>, line: &str, count: Option<u32>) {
     }
 }
 
-/// Cut a trailing `" comment` off an rc line. Only the rc file has these: on
-/// the command line a quote is part of what you are searching for.
 fn strip_comment(line: &str) -> &str {
     let line = line.trim();
     if line.starts_with(['"', '#']) {
         return "";
     }
-    // `bind " …` binds the quote key.
     let (name, rest) = split(line);
     let from = if matches!(name, "bind" | "unbind") {
         line.len() - split(rest).1.len()
     } else {
         name.len()
     };
-    // A quote standing on its own; `"like this"` is text.
     let comment = line[from..].match_indices('"').find(|(i, _)| {
         let at = from + i;
         line[..at].ends_with(char::is_whitespace)
@@ -76,7 +65,6 @@ fn dispatch(
     let n = count.unwrap_or(1) as f64;
 
     match name {
-        // ---- scrolling -------------------------------------------------
         "scrollline" => {
             let px = number(args, 3.0)? * n * 40.0;
             browser.eval_js(&scroll_js(&format!("by(0, {px}, {})", smooth(browser)), &format!("scrollBy(0, {px})")));
@@ -93,7 +81,6 @@ fn dispatch(
             ));
         }
         "scrollto" => {
-            // `gg`/`G`, or `50 scrollto` for halfway down.
             let fraction = count.map(f64::from).unwrap_or(number(args, 0.0)?) / 100.0;
             browser.eval_js(&scroll_js(
                 &format!("to({fraction})"),
@@ -101,7 +88,6 @@ fn dispatch(
             ));
         }
 
-        // ---- history and reload ----------------------------------------
         "back" => repeat(count, || {
             if let Some(v) = browser.active_view() {
                 v.go_back()
@@ -128,18 +114,15 @@ fn dispatch(
             }
         }
 
-        // ---- opening -----------------------------------------------------
         "open" | "o" => browser.open(&or_home(browser, args), OpenIn::Current),
         "tabopen" | "t" => browser.open(&or_home(browser, args), OpenIn::Tab),
         "bgopen" => browser.open(&or_home(browser, args), OpenIn::Background),
-        // No separate windows yet: a new tab is the honest fallback.
         "winopen" | "w" => browser.open(&or_home(browser, args), OpenIn::Tab),
         "home" => {
             let home = browser.config.borrow().home.clone();
             browser.open(&home, OpenIn::Current);
         }
 
-        // ---- tabs ----------------------------------------------------------
         "tabclose" | "tabc" => {
             if let Some(i) = browser.tabs.active_index() {
                 browser.close_tab(i)
@@ -148,7 +131,6 @@ fn dispatch(
         "undo" | "tabundo" => browser.reopen_closed(),
         "tabnext" | "tabn" => browser.tabs.select_relative(count.unwrap_or(1) as i32),
         "tabprev" | "tabp" => browser.tabs.select_relative(-(count.unwrap_or(1) as i32)),
-        // `gt`: bare it steps forward, with a count it jumps to that tab.
         "tabnext_gt" => match count {
             Some(n) => browser.goto_tab_absolute(n as i32),
             None => browser.tabs.select_relative(1),
@@ -181,7 +163,6 @@ fn dispatch(
         "bookmark" => browser.toggle_bookmark()?,
         "buffer" | "b" => browser.goto_buffer(args.trim())?,
 
-        // ---- clipboard -------------------------------------------------------
         "clipboard" => match args.trim() {
             "yank" | "" => browser.yank_url(),
             "open" => browser.open_from_clipboard(OpenIn::Current),
@@ -189,13 +170,11 @@ fn dispatch(
             other => return Err(format!("clipboard: unknown action {other}")),
         },
 
-        // ---- find -------------------------------------------------------------
         "find" => browser.find(args.trim()),
         "findnext" => browser.find_step(true),
         "findprev" => browser.find_step(false),
         "nohlsearch" | "noh" => browser.find_finish(),
 
-        // ---- zoom --------------------------------------------------------------
         "zoom" => {
             let mut parts = args.split_whitespace();
             let value: f64 = parts.next().unwrap_or("1").parse().map_err(|_| "zoom: need a number")?;
@@ -206,7 +185,6 @@ fn dispatch(
             }
         }
 
-        // ---- modes and the sidebar ----------------------------------------------
         "mode" => match args.trim() {
             "normal" => browser.set_mode(Mode::Normal),
             "insert" => browser.set_mode(Mode::Insert),
@@ -218,10 +196,8 @@ fn dispatch(
         "sidebarfocus" => browser.set_mode(Mode::Sidebar),
         "focusinput" => browser.focus_input(),
 
-        // ---- hints ------------------------------------------------------------
         "hint" => crate::hints::start(browser, args.trim()),
 
-        // ---- command line --------------------------------------------------------
         "fillcmdline" => browser.show_cmdline(&with_space(args), true),
         "fillcmdline_nohistory" => browser.show_cmdline(&with_space(args), false),
         "fillcmdline_withurl" => {
@@ -229,7 +205,6 @@ fn dispatch(
             browser.show_cmdline(&format!("{}{url}", with_space(args)), true);
         }
 
-        // ---- configuration ----------------------------------------------------------
         "set" => {
             let (key, value) = split(args);
             if value.is_empty() {
@@ -257,13 +232,11 @@ fn dispatch(
         }
         "source" => browser.source_rc(),
 
-        // ---- adblock and dark mode ------------------------------------------------------
         "adblock" => crate::adblock::command(browser, args.trim())?,
         "darkmode" => crate::dark::command(browser, args.trim())?,
 
         "clearcache" => crate::session::clear_cache(browser),
 
-        // ---- lifecycle --------------------------------------------------------------------
         "quit" | "q" => {
             if let Some(i) = browser.tabs.active_index() {
                 browser.close_tab(i)
@@ -276,8 +249,6 @@ fn dispatch(
     Ok(())
 }
 
-/// Call the page's scroll helper, or plain `window` scrolling on pages that
-/// have no user scripts (about:blank, error pages).
 fn scroll_js(helper: &str, fallback: &str) -> String {
     format!("window.__browserScroll ? window.__browserScroll.{helper} : window.{fallback}")
 }
@@ -317,8 +288,6 @@ fn with_space(args: &str) -> String {
     }
 }
 
-/// Read `~/.config/browser/rc`, which is just a list of commands. A bad line
-/// does not stop the rest; the first one is reported, with its number.
 pub fn source(browser: &Rc<Browser>, path: &std::path::Path) -> Result<(), String> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Ok(());

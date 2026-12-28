@@ -1,6 +1,3 @@
-//! The window: a horizontal `Paned` with the tab sidebar on one side and the
-//! content `Stack`, status line and command line on the other.
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -14,18 +11,14 @@ use crate::config::{self, Config, TabsPosition, TabsShow};
 use crate::input::{Input, Mode};
 use crate::tabs::{Tab, Tabs};
 
-/// How many completion rows to show at once.
 const MAX_COMPLETIONS: usize = 12;
 
-/// Reports editable-element focus so insert mode switches itself on.
 const FOCUS_SCRIPT: &str = r#"
 (() => {
   let interacted = false;
   for (const type of ['keydown', 'mousedown', 'touchstart', 'wheel']) {
     window.addEventListener(type, () => { interacted = true; }, { capture: true, once: true });
   }
-  // Hint mode focuses elements without the page ever seeing a key or click,
-  // so it marks the interaction itself.
   window.__browserInteracted = () => { interacted = true; };
   const post = (v) => { try { window.webkit.messageHandlers.focuschange.postMessage(!!v); } catch (e) {} };
   const editable = (el) => {
@@ -38,8 +31,6 @@ const FOCUS_SCRIPT: &str = r#"
     return !['button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'image', 'hidden'].includes(type);
   };
   document.addEventListener('focusin', (e) => {
-    // A page that grabs focus before the user has touched it would otherwise
-    // drop us into insert mode on load.
     if (!interacted && !window.__browserAllowAutofocus && editable(e.target)) {
       e.target.blur();
       post(false);
@@ -52,10 +43,6 @@ const FOCUS_SCRIPT: &str = r#"
 })();
 "#;
 
-/// Keyboard scrolling. Picks the element that should scroll — the one last
-/// clicked or wheeled in, else the page, else the biggest scrollable box on
-/// screen (web apps that scroll an inner pane) — and eases toward a target
-/// that each key press moves, so a held `j` glides instead of stepping.
 const SCROLL_SCRIPT: &str = r#"
 (() => {
   if (window.__browserScroll) return;
@@ -119,14 +106,11 @@ const SCROLL_SCRIPT: &str = r#"
   };
 
   const pos = (el) => el === root() ? { x: scrollX, y: scrollY } : { x: el.scrollLeft, y: el.scrollTop };
-  // `instant` overrides a page's CSS `scroll-behavior: smooth`, which would
-  // otherwise start a native animation on every frame of ours.
   const set = (el, x, y) => (el === root() ? window : el).scrollTo({ left: x, top: y, behavior: 'instant' });
   const clamp = (v, max) => Math.max(0, Math.min(max, v));
   const step = (now) => {
     raf = 0;
     stepped = performance.now();
-    // About 30% of the remaining distance per 60 Hz frame, whatever the rate.
     const k = 1 - Math.pow(0.7, Math.max(1, now - last) / 16.7);
     last = now;
     for (const [el, t] of anims) {
@@ -136,13 +120,10 @@ const SCROLL_SCRIPT: &str = r#"
       const move = (d) => Math.abs(d) < 1 ? d : Math.sign(d) * Math.max(1, Math.abs(d) * k);
       set(el, c.x + move(dx), c.y + move(dy));
       const a = pos(el);
-      // Blocked: a scroll-snap or the page itself is holding position.
       if (Math.abs(a.x - c.x) < 0.5 && Math.abs(a.y - c.y) < 0.5) anims.delete(el);
     }
     if (anims.size) raf = requestAnimationFrame(step);
   };
-  // No frame for a while (a throttled or unpainted page): land on the target
-  // instead of not moving at all.
   const watchdog = () => {
     if (!raf || performance.now() - stepped < 100) return;
     cancelAnimationFrame(raf);
@@ -176,7 +157,6 @@ const SCROLL_SCRIPT: &str = r#"
 })();
 "#;
 
-/// Hide VP9 and AV1 from sites (`media.h264only`), so they pick H.264.
 const H264_SCRIPT: &str = r#"
 (() => {
   const avoid = /\b(vp0?9|vp0?8|av01)\b/i;
@@ -204,25 +184,19 @@ const H264_SCRIPT: &str = r#"
 })();
 "#;
 
-/// A tab we closed, kept so `u` can bring it back.
 struct ClosedTab {
     uri: String,
     index: u32,
-    /// Its back/forward list and scroll position.
     state: Option<webkit::WebViewSessionState>,
 }
 
-/// What the status line says instead of the address.
 struct Message {
     text: String,
     error: bool,
-    /// Page activity clears a message, but not before this.
     keep_until: Option<Instant>,
 }
 
-/// One row of the completion list.
 struct Candidate {
-    /// What Tab writes after the command name.
     value: String,
     description: String,
 }
@@ -244,44 +218,32 @@ pub struct Browser {
     pub indicator: gtk::Label,
     status_bar: gtk::Box,
     pub cmdline: gtk::Entry,
-    /// Completion list shown above the command line.
     completions: gtk::ListBox,
     completion_box: gtk::ScrolledWindow,
     candidates: RefCell<Vec<String>>,
     candidate: Cell<Option<usize>>,
-    /// Set while Tab writes a candidate into the entry, so that the list being
-    /// walked is not recomputed from the text it just produced.
     cycling: Cell<bool>,
     pub sidebar: gtk::Widget,
     pub tabs: Rc<Tabs>,
-    /// Mirrors `tabs.labels` for the sidebar factory, which needs it when a
-    /// row is built rather than when the config is read.
     tab_labels: Rc<Cell<bool>>,
     pub config: RefCell<Config>,
     pub input: RefCell<Input>,
     pub adblock: crate::adblock::Adblock,
     pub dark: crate::dark::Dark,
 
-    /// One session, one context and one content manager for every tab — the
-    /// single biggest RAM win, and it keeps our injected scripts in one place.
     session: webkit::NetworkSession,
     context: webkit::WebContext,
     pub content: webkit::UserContentManager,
 
     closed: RefCell<Vec<ClosedTab>>,
-    /// Pending debounced session write, see `save_session_soon`.
     save_pending: RefCell<Option<glib::SourceId>>,
-    /// Pending hide for `tabs.show auto`.
     autohide: RefCell<Option<glib::SourceId>>,
     history: RefCell<Vec<String>>,
     history_pos: Cell<usize>,
     find_text: RefCell<String>,
     message: RefCell<Option<Message>>,
-    /// The link under the mouse pointer.
     hover: RefCell<Option<String>>,
-    /// The view showing an element (usually a video) fullscreen.
     fullscreen: RefCell<Option<webkit::WebView>>,
-    /// Set while the rc file runs, see `config_changed`.
     sourcing: Cell<bool>,
 }
 
@@ -302,14 +264,10 @@ pub fn build(app: &gtk::Application, urls: Vec<String>) -> Rc<Browser> {
     browser
 }
 
-/// Where a URL should land, mirroring Tridactyl's `o`/`t`/`T`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum OpenIn {
-    /// Reuse the active tab, creating one if there is none.
     Current,
-    /// New tab, switch to it.
     Tab,
-    /// New tab after the active one, stay where we are.
     Background,
 }
 
@@ -326,7 +284,6 @@ impl Browser {
             manager.set_favicons_enabled(true);
         }
         let context = webkit::WebContext::builder().build();
-        // The back/forward page cache is only honoured under this cache model.
         context.set_cache_model(webkit::CacheModel::WebBrowser);
         let content = webkit::UserContentManager::new();
 
@@ -426,7 +383,6 @@ impl Browser {
             sourcing: Cell::new(false),
         });
 
-        // Cookies outlive the process.
         if let Some(cookies) = this.session.cookie_manager() {
             let path = config::data_dir().join("cookies.sqlite");
             let _ = std::fs::create_dir_all(config::data_dir());
@@ -437,7 +393,6 @@ impl Browser {
             cookies.set_accept_policy(webkit::CookieAcceptPolicy::NoThirdParty);
         }
 
-        // Last chance to write the session out.
         let b = this.clone();
         this.window.connect_close_request(move |_| {
             crate::session::save(&b);
@@ -454,8 +409,6 @@ impl Browser {
         crate::downloads::init(&this);
         crate::sidebar::wire(&this);
 
-        // The selection is the source of truth for "active tab": the stack and
-        // the status line just follow it.
         let b = this.clone();
         this.tabs
             .selection()
@@ -464,10 +417,7 @@ impl Browser {
         this
     }
 
-    // ---- layout ---------------------------------------------------------
 
-    /// Lay the sidebar out per `tabs.position` / `tabs.show` / `tabs.width` /
-    /// `tabs.labels`.
     pub fn apply_layout(self: &Rc<Self>) {
         let cfg = self.config.borrow();
         let content = self
@@ -517,9 +467,6 @@ impl Browser {
         };
     }
 
-    /// Options changed: lay out again and rebuild what pages get. The rc file
-    /// sets a dozen of them, and rebuilding means copying every cosmetic
-    /// filter, so while it runs this waits for the last line.
     pub fn config_changed(self: &Rc<Self>) {
         if self.sourcing.get() {
             return;
@@ -528,10 +475,7 @@ impl Browser {
         self.refresh_user_scripts();
     }
 
-    // ---- fullscreen -------------------------------------------------------
 
-    /// WebKit makes the window fullscreen for a video, but the page is only
-    /// one widget in it: our own chrome has to step aside as well.
     fn enter_fullscreen(&self, view: &webkit::WebView) {
         *self.fullscreen.borrow_mut() = Some(view.clone());
         self.sidebar.set_visible(false);
@@ -547,10 +491,7 @@ impl Browser {
             .set_visible(self.config.borrow().tabs.show == TabsShow::Always);
     }
 
-    /// Esc. Keys are ours before they are WebKit's, so its own Esc handling
-    /// never runs. Returns whether there was anything to leave.
     pub fn exit_fullscreen(&self) -> bool {
-        // Cloned out: leaving re-enters us through the view's signal.
         let view = self.fullscreen.borrow().clone();
         let Some(view) = view else {
             return false;
@@ -565,7 +506,6 @@ impl Browser {
         true
     }
 
-    // ---- modes and the status line ---------------------------------------
 
     pub fn mode(&self) -> Mode {
         self.input.borrow().mode
@@ -588,7 +528,6 @@ impl Browser {
         self.refresh_status();
     }
 
-    /// Esc in insert mode: drop the page's focus and come back to normal.
     pub fn blur_and_normalize(self: &Rc<Self>) {
         self.eval_js("document.activeElement && document.activeElement.blur()");
         self.set_mode(Mode::Normal);
@@ -602,14 +541,10 @@ impl Browser {
         self.show_message(message, true, None);
     }
 
-    /// An error nobody asked for, so nobody is watching for it: it stays for
-    /// a while even though pages are loading.
     pub fn echo_warning(&self, message: &str) {
         self.show_message(message, true, Some(Duration::from_secs(10)));
     }
 
-    /// A notice from startup. It must not displace a complaint about the rc
-    /// file, and it has to outlast the first page load to be read at all.
     pub fn echo_notice(&self, message: &str) {
         self.expire_message();
         if self.message.borrow().is_none() {
@@ -632,7 +567,6 @@ impl Browser {
             .take_if(|m| m.keep_until.is_none_or(|until| Instant::now() >= until));
     }
 
-    /// Show the half-typed sequence (`g`, `;`) on the right of the status line.
     pub fn show_pending(&self, pending: &str) {
         self.indicator.set_text(&self.indicator_text(pending));
     }
@@ -672,7 +606,6 @@ impl Browser {
         self.status.set_text(&left);
         self.indicator.set_text(&self.indicator_text(""));
 
-        // What the window switcher and the bar show.
         let label = tab.map(|t| t.label()).unwrap_or_default();
         let title = if label.is_empty() {
             crate::APP_NAME.to_string()
@@ -695,8 +628,6 @@ impl Browser {
         self.tabs.active().as_ref() == Some(tab)
     }
 
-    /// `tabs.show auto`: flash the sidebar while switching, then fold it away
-    /// again — which is what a tiling WM wants.
     fn flash_sidebar(self: &Rc<Self>) {
         if self.config.borrow().tabs.show != TabsShow::Auto || self.fullscreen.borrow().is_some() {
             return;
@@ -715,17 +646,14 @@ impl Browser {
         *self.autohide.borrow_mut() = Some(id);
     }
 
-    /// Show the active tab's view and refresh the status line.
     fn sync_active(self: &Rc<Self>) {
         let Some(tab) = self.tabs.active() else {
             self.refresh_status();
             return;
         };
-        // Fullscreen belongs to one tab; Esc could not reach it from another.
         if self.fullscreen.borrow().as_ref().is_some_and(|v| v != tab.view()) {
             self.exit_fullscreen();
         }
-        // A restored tab holds its URL until it is first looked at.
         self.load_pending(&tab);
         self.stack.set_visible_child(tab.view());
         if self.mode() == Mode::Normal {
@@ -740,7 +668,6 @@ impl Browser {
         self.flash_sidebar();
     }
 
-    /// Load the address a tab was holding back, if any.
     pub fn load_pending(&self, tab: &Tab) {
         let pending = tab.pending();
         if !pending.is_empty() {
@@ -749,8 +676,6 @@ impl Browser {
         }
     }
 
-    /// A tab that has not loaded has no favicon of its own, but WebKit
-    /// remembers the one from last time.
     pub fn fetch_favicon(&self, tab: &Tab) {
         let database = self
             .session
@@ -769,7 +694,6 @@ impl Browser {
         });
     }
 
-    // ---- the command line -------------------------------------------------
 
     pub fn show_cmdline(self: &Rc<Self>, prefix: &str, _history: bool) {
         self.cmdline.set_text(prefix);
@@ -788,7 +712,6 @@ impl Browser {
         self.set_mode(Mode::Normal);
     }
 
-    // ---- completion ------------------------------------------------------
 
     fn clear_completions(&self) {
         while let Some(row) = self.completions.first_child() {
@@ -799,9 +722,6 @@ impl Browser {
         self.completion_box.set_visible(false);
     }
 
-    /// Offer command names for the first word, bookmarks and history for the
-    /// commands that take a URL, open tabs for `buffer`, and option names
-    /// after `set`.
     fn update_completions(&self, line: &str) {
         self.clear_completions();
         let (head, rest) = match line.split_once(' ') {
@@ -868,7 +788,6 @@ impl Browser {
         self.completion_box.set_visible(true);
     }
 
-    /// Tabs for `:buffer`, by number, title or address.
     fn matching_tabs(&self, argument: &str) -> Vec<Candidate> {
         let needle = argument.trim().to_lowercase();
         self.tabs
@@ -885,7 +804,6 @@ impl Browser {
             .collect()
     }
 
-    /// Tab / Shift-Tab: walk the list and write the choice into the entry.
     fn cycle_completion(&self, delta: i32) {
         let candidates = self.candidates.borrow();
         if candidates.is_empty() {
@@ -930,12 +848,10 @@ impl Browser {
             if b.cycling.get() {
                 return;
             }
-            // Typing invalidates whatever the user had cycled to.
             b.candidate.set(None);
             b.update_completions(&entry.text());
         });
 
-        // Esc cancels, Tab cycles completions, Up/Down walk the history.
         let controller = gtk::EventControllerKey::new();
         let b = self.clone();
         controller.connect_key_pressed(move |_, keyval, _, _| match keyval {
@@ -976,7 +892,6 @@ impl Browser {
         self.cmdline.set_position(-1);
     }
 
-    // ---- views and tabs -----------------------------------------------------
 
     pub fn session(&self) -> &webkit::NetworkSession {
         &self.session
@@ -992,18 +907,15 @@ impl Browser {
         }
     }
 
-    /// Open `target` (a URL, a file, or a search query) somewhere.
     pub fn open(self: &Rc<Self>, target: &str, where_: OpenIn) {
         let uri = crate::urls::resolve(target, &self.config.borrow().search);
         self.view_for(where_).load_uri(&uri);
     }
 
-    /// Follow a link the page handed us, referrer included.
     fn open_request(self: &Rc<Self>, request: &webkit::URIRequest, where_: OpenIn) {
         self.view_for(where_).load_request(request);
     }
 
-    /// The view something should load in, in a new tab if need be.
     fn view_for(self: &Rc<Self>, where_: OpenIn) -> webkit::WebView {
         let active = self.tabs.active();
         if let (OpenIn::Current, Some(tab)) = (where_, active) {
@@ -1015,8 +927,6 @@ impl Browser {
         view
     }
 
-    /// URLs handed over by a second `browser …` — a link clicked in some
-    /// other program, usually.
     pub fn open_from_outside(self: &Rc<Self>, urls: &[String]) {
         for url in urls {
             self.open(url, OpenIn::Tab);
@@ -1030,14 +940,7 @@ impl Browser {
             .vexpand(true)
             .hexpand(true);
         let view = match opener {
-            // A popup the page opened from script. It talks to its opener
-            // (that is how "Sign in with …" reports back), which only works
-            // from the same web process; session and context come with it.
             Some(opener) => builder.related_view(opener).build(),
-            // Deliberately *not* related otherwise: pages in a process share
-            // its main thread, so one busy tab would stall scrolling in every
-            // other tab. The shared session and context are what keep cookies
-            // and the cache common, not the view.
             None => builder
                 .network_session(&self.session)
                 .web_context(&self.context)
@@ -1047,11 +950,8 @@ impl Browser {
         if let Some(settings) = webkit::prelude::WebViewExt::settings(&view) {
             settings.set_enable_developer_extras(true);
             settings.set_enable_back_forward_navigation_gestures(false);
-            // Back/forward restores from memory instead of refetching.
             settings.set_enable_page_cache(true);
             settings.set_enable_smooth_scrolling(true);
-            // Media Source Extensions are what YouTube and most video sites
-            // stream through; the capabilities API is how they pick a codec.
             settings.set_enable_mediasource(true);
             settings.set_enable_media_capabilities(true);
             settings.set_enable_webaudio(true);
@@ -1059,25 +959,16 @@ impl Browser {
         view
     }
 
-    /// Create an empty tab and switch to it.
     pub fn new_tab(self: &Rc<Self>, at: Option<u32>) -> Tab {
         let view = self.new_view(None);
         self.add_tab(&view, at, true)
     }
 
-    /// Give a view a tab and wire its signals.
-    ///
-    /// The view owns these handlers and the tab owns the view, so they only
-    /// hold the tab weakly. A strong reference would be a cycle, and closing
-    /// the tab would leave its web process running.
     fn add_tab(self: &Rc<Self>, view: &webkit::WebView, at: Option<u32>, select: bool) -> Tab {
-        // Into the stack first: inserting into an empty model moves the
-        // selection, and its handler expects the view to be a stack child.
         self.stack.add_child(view);
         let tab = self.tabs.insert(view, at);
         crate::downloads::attach(self, view);
 
-        // Keep the model in step with the engine.
         let on_tab = |update: fn(&Rc<Self>, &Tab, &webkit::WebView)| {
             let b = self.clone();
             let t = tab.downgrade();
@@ -1105,11 +996,8 @@ impl Browser {
             }
         }));
         view.connect_favicon_notify(on_tab(|_, tab, v| tab.set_favicon(v.favicon())));
-        // `window.close()`, which sign-in popups finish with.
         view.connect_close(on_tab(|b, tab, _| b.close_from_script(tab)));
 
-        // Domain-specific element hiding has to wait for the document; a
-        // finished load is also when the session and history are worth saving.
         let b = self.clone();
         view.connect_load_changed(move |v, event| {
             let uri = v.uri().unwrap_or_default();
@@ -1141,7 +1029,7 @@ impl Browser {
         let b = self.clone();
         view.connect_enter_fullscreen(move |v| {
             b.enter_fullscreen(v);
-            false // WebKit does the rest.
+            false
         });
         let b = self.clone();
         view.connect_leave_fullscreen(move |_| {
@@ -1163,7 +1051,6 @@ impl Browser {
                 b.leave_fullscreen();
                 b.echo_warning("this page crashed — r reloads it");
             } else {
-                // Nobody is looking, so load it again when they do.
                 tab.set_pending(tab.uri());
             }
         });
@@ -1185,7 +1072,6 @@ impl Browser {
         let b = self.clone();
         view.connect_decide_policy(move |_, decision, kind| b.decide_link(decision, kind));
 
-        // `window.open`: the page gets a real window to talk to, in a tab.
         let b = self.clone();
         let t = tab.downgrade();
         view.connect_create(move |opener, _| {
@@ -1205,8 +1091,6 @@ impl Browser {
         tab
     }
 
-    /// Links that belong in another tab: middle-click and Ctrl-click open in
-    /// the background, `target=_blank` in front. Returns whether we took it.
     fn decide_link(
         self: &Rc<Self>,
         decision: &webkit::PolicyDecision,
@@ -1222,7 +1106,6 @@ impl Browser {
         else {
             return false;
         };
-        // Scripts opening windows go through `create`.
         if action.navigation_type() != webkit::NavigationType::LinkClicked {
             return false;
         }
@@ -1237,7 +1120,6 @@ impl Browser {
         let Some(request) = action.request() else {
             return false;
         };
-        // `blob:` and `javascript:` only mean something to the page itself.
         let portable = request
             .uri()
             .is_some_and(|uri| ["http:", "https:", "file:"].iter().any(|s| uri.starts_with(s)));
@@ -1249,7 +1131,6 @@ impl Browser {
         true
     }
 
-    /// A page closed its own window: go back to the tab that opened it.
     fn close_from_script(self: &Rc<Self>, tab: &Tab) {
         let Some(index) = self.tabs.index_of(tab) else {
             return;
@@ -1262,7 +1143,6 @@ impl Browser {
         }
     }
 
-    /// `d` — close a tab, keeping at least one around so the window stays usable.
     pub fn close_tab(self: &Rc<Self>, index: u32) {
         let Some(tab) = self.tabs.remove(index) else {
             return;
@@ -1287,10 +1167,7 @@ impl Browser {
         }
     }
 
-    /// `u` — put back the most recently closed tab, where it was and with its
-    /// back/forward list.
     pub fn reopen_closed(self: &Rc<Self>) {
-        // Not in the `let else`: the borrow would last until the end of it.
         let closed = self.closed.borrow_mut().pop();
         let Some(closed) = closed else {
             self.echo("no closed tabs");
@@ -1307,7 +1184,6 @@ impl Browser {
         }
     }
 
-    /// `:bookmark` — keep this page for completion, or drop it again.
     pub fn toggle_bookmark(&self) -> Result<(), String> {
         let tab = self.tabs.active().ok_or("bookmark: no page")?;
         let uri = tab.uri();
@@ -1322,7 +1198,6 @@ impl Browser {
         Ok(())
     }
 
-    /// `<count>gt` and `:tabgoto` — 1-based, with -1 meaning the last tab.
     pub fn goto_tab_absolute(&self, n: i32) {
         let len = self.tabs.len();
         if len == 0 {
@@ -1336,7 +1211,6 @@ impl Browser {
         self.tabs.select((index.max(0) as u32).min(len - 1));
     }
 
-    /// `:b` — a number picks a tab, anything else matches title or URL.
     pub fn goto_buffer(&self, arg: &str) -> Result<(), String> {
         if arg.is_empty() {
             return Err("buffer: need a number or a pattern".into());
@@ -1361,7 +1235,6 @@ impl Browser {
         }
     }
 
-    // ---- clipboard, find, input focus -----------------------------------------
 
     fn clipboard(&self) -> gdk::Clipboard {
         gtk::prelude::WidgetExt::display(&self.window).clipboard()
@@ -1422,11 +1295,6 @@ impl Browser {
         }
     }
 
-    /// `gi` — focus the first text field, preferring one on screen, and go
-    /// straight to insert mode. Marking the interaction first matters: the
-    /// focus script blurs anything focused before the user has touched the
-    /// page, so without it the field lost focus at once and the query typed
-    /// next ran as commands (`r` reloading, `t` opening tabs).
     pub fn focus_input(self: &Rc<Self>) {
         let Some(view) = self.active_view() else {
             return;
@@ -1462,10 +1330,7 @@ impl Browser {
         });
     }
 
-    // ---- injected scripts ---------------------------------------------------------
 
-    /// Insert mode follows the page: the script posts a message whenever an
-    /// editable element takes or loses focus.
     fn install_focus_tracking(self: &Rc<Self>) {
         self.content
             .register_script_message_handler("focuschange", None);
@@ -1476,7 +1341,6 @@ impl Browser {
             .connect_script_message_received(Some("focuschange"), move |_, value| {
                 let editable = value.to_boolean();
                 match (editable, b.mode()) {
-                    // Never fight the user's explicit ignore/hint/command mode.
                     (true, Mode::Normal) => b.set_mode(Mode::Insert),
                     (false, Mode::Insert) => b.set_mode(Mode::Normal),
                     _ => {}
@@ -1484,9 +1348,6 @@ impl Browser {
             });
     }
 
-    /// Rebuild everything injected into pages: our own scripts, dark mode and
-    /// the cosmetic filters. WebKit only offers remove-all, so this is the one
-    /// path that may touch the content manager's scripts and stylesheets.
     pub fn refresh_user_scripts(self: &Rc<Self>) {
         self.content.remove_all_scripts();
         self.content.remove_all_style_sheets();
@@ -1503,7 +1364,6 @@ impl Browser {
             &[],
             &[],
         ));
-        // All frames: YouTube embeds play inside an iframe.
         if self.config.borrow().h264only {
             self.content.add_script(&user_script(H264_SCRIPT));
         }
@@ -1514,15 +1374,12 @@ impl Browser {
         crate::adblock::install_youtube(self);
     }
 
-    /// Reload every tab — needed when injected content changes.
     pub fn reload_all(&self) {
         for tab in self.tabs.iter() {
             tab.view().reload();
         }
     }
 
-    /// Coalesce session writes: a load finishing in any tab rewrites the
-    /// whole file, and a restore finishes a dozen of them at once.
     pub fn save_session_soon(self: &Rc<Self>) {
         if self.save_pending.borrow().is_some() {
             return;

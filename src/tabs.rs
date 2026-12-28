@@ -1,7 +1,3 @@
-//! The tab model: a `gio::ListStore` of `Tab` objects plus the selection that
-//! marks the active one. The sidebar, the `b` buffer list and the content
-//! stack all read from here, so there is exactly one source of truth.
-
 use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
@@ -19,7 +15,6 @@ mod imp {
         pub id: Cell<u64>,
         #[property(get, set)]
         pub title: RefCell<String>,
-        /// Title, falling back to the URL — what rows and `:b` display.
         #[property(get, set)]
         pub label: RefCell<String>,
         #[property(get, set)]
@@ -28,13 +23,9 @@ mod imp {
         pub loading: Cell<bool>,
         #[property(get, set, nullable)]
         pub favicon: RefCell<Option<gdk::Texture>>,
-        /// Set once, right after construction.
         pub view: OnceCell<webkit::WebView>,
-        /// A restored URL that has not been loaded yet; empty once it has.
-        /// Session restore would otherwise fetch every tab at startup.
         #[property(get, set)]
         pub pending: RefCell<String>,
-        /// Tree-style tabs (phase 2, optional): 0 means "no parent".
         #[property(get, set)]
         pub parent_id: Cell<u64>,
     }
@@ -49,8 +40,6 @@ mod imp {
     impl ObjectImpl for Tab {
         fn constructed(&self) {
             self.parent_constructed();
-            // Keep `label` derived from title/uri so the sidebar can bind to a
-            // single property expression.
             let refresh = |tab: &super::Tab| {
                 let title = tab.title();
                 tab.set_label(if title.is_empty() { tab.uri() } else { title });
@@ -116,7 +105,6 @@ impl Tabs {
         self.len() == 0
     }
 
-    /// Insert a tab wrapping `view`. `at` is clamped; `None` appends.
     pub fn insert(&self, view: &webkit::WebView, at: Option<u32>) -> Tab {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
@@ -153,7 +141,6 @@ impl Tabs {
         }
     }
 
-    /// Wrapping relative move, which is what `J`/`K` and `gt`/`gT` want.
     pub fn select_relative(&self, delta: i32) {
         let n = self.len();
         if n == 0 {
@@ -168,7 +155,6 @@ impl Tabs {
         self.model.find(tab)
     }
 
-    /// `:tabmove ±n` — move the tab at `from` by `delta`, clamped to the ends.
     pub fn reorder(&self, from: u32, to: u32) {
         let n = self.len();
         if from >= n || n < 2 {

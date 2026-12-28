@@ -1,7 +1,3 @@
-//! Hint mode. An injected script labels every visible clickable element with
-//! a home-row tag; the keys you type are forwarded to it and it reports back
-//! what to do.
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -10,18 +6,12 @@ use webkit::prelude::*;
 use crate::browser::{Browser, OpenIn};
 use crate::input::Mode;
 
-/// What a successful hint should do once the script has found its element.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
-    /// `f` — click it in this tab.
     Click,
-    /// `F` — open its link in a new tab, switching to it.
     NewTab,
-    /// `;t` — open its link in a background tab.
     Background,
-    /// `;y` — copy its link.
     Yank,
-    /// `;i` — focus it.
     Input,
 }
 
@@ -36,10 +26,8 @@ impl Action {
         }
     }
 
-    /// The selector family and activation the script should use.
     fn js_mode(self) -> &'static str {
         match self {
-            // These three only need the link, not a click.
             Action::NewTab | Action::Background | Action::Yank => "url",
             Action::Input => "input",
             Action::Click => "click",
@@ -51,7 +39,6 @@ thread_local! {
     static ACTION: Cell<Action> = const { Cell::new(Action::Click) };
 }
 
-/// Separator between the script's status word and its payload.
 const SEP: char = '\u{1f}';
 
 const HINT_JS: &str = r#"
@@ -78,8 +65,6 @@ window.__hints = (() => {
     return r;
   };
 
-  // Shortest fixed-length labels that cover the element count, so common
-  // targets stay one keystroke.
   const labels = (count) => {
     let length = 1;
     while (Math.pow(CHARS.length, length) < count) length++;
@@ -149,15 +134,12 @@ window.__hints = (() => {
       clear();
       return 'url' + SEP + url;
     }
-    // Focusing from a hint is a deliberate act, but the page never saw the
-    // keystroke, so tell the focus tracker not to treat it as autofocus.
     if (window.__browserInteracted) window.__browserInteracted();
     const editable = EDITABLE_TARGET(el);
     if (mode === 'input' || editable) {
       clear();
       el.focus({ preventScroll: true });
       if (el.select) el.select();
-      // Clicking a text box would only move the caret; focus is the point.
       if (!editable) el.click();
       return editable ? 'insert' : 'done';
     }
@@ -191,7 +173,6 @@ window.__hints = (() => {
 })();
 "#;
 
-/// `f`, `F`, `;y`, `;t`, `;i`.
 pub fn start(browser: &Rc<Browser>, flags: &str) {
     let action = Action::parse(flags);
     ACTION.with(|a| a.set(action));
@@ -214,13 +195,11 @@ pub fn start(browser: &Rc<Browser>, flags: &str) {
     );
 }
 
-/// Keys typed while hints are showing.
 pub fn key(browser: &Rc<Browser>, key: &str) {
     if key == "<Esc>" {
         cancel(browser);
         return;
     }
-    // Only plain characters and backspace mean anything to the script.
     let js_key = match key {
         "<BS>" => "BS".to_string(),
         k if k.chars().count() == 1 => k.to_string(),
@@ -255,7 +234,6 @@ fn finish(browser: &Rc<Browser>, reply: &str) {
     if reply == "pending" {
         return;
     }
-    // The script focused a text box, so carry on typing into it.
     browser.set_mode(if reply == "insert" {
         Mode::Insert
     } else {
@@ -263,7 +241,7 @@ fn finish(browser: &Rc<Browser>, reply: &str) {
     });
 
     let Some((kind, payload)) = reply.split_once(SEP) else {
-        return; // "done" or "none": the script already did the work.
+        return;
     };
     if kind != "url" || payload.is_empty() {
         return;
